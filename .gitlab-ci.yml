@@ -1,0 +1,24 @@
+# Publish pi-permission-yolo-toggle to the GitLab npm package registry.
+
+# Triggered by pushing a semver tag (e.g. v0.1.0). Publishing is pushed to the
+# project's internal package registry, auth via CI_JOB_TOKEN.
+#
+# Pre-reqs (see TODO.md): scope the package (@pikujs/...) and re-add
+# peerDependencies before relying on consumers installing from the registry.
+
+stages:
+  - publish
+
+publish-to-gitlab-registry:
+  stage: publish
+  image: node:22
+  rules:
+    - if: '$CI_COMMIT_TAG'
+  variables:
+    NPM_REGISTRY: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/npm/"
+  before_script:
+    - node --version
+  script:
+    # Authenticate to the project npm registry with the job token.
+    - echo "//${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/packages/npm/:_authToken=${CI_JOB_TOKEN}" > .npmrc
+    - npm publish --registry="${NPM_REGISTRY}"
