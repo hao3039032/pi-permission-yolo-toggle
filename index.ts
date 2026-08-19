@@ -1,0 +1,224 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Key } from "@earendil-works/pi-tui";
+
+// ── Permission-system runtime API (mirrored, read via the process-global slot) ──
+
+/** Same Symbol.for key the permission system publishes its service under. */
+const SERVICE_KEY = Symbol.for("@gotgenes/pi-permission-system:service");
+
+type Verdict =
+	| { kind: "allow" }
+	| { kind: "deny"; reason?: string }
+	| { kind: "defer" };
+
+interface PermissionSystemApi {
+	registerAuthorizer(
+		name: string,
+		authorize: (
+			details: unknown,
+			query: unknown,
+			log: unknown,
+		) => Promise<Verdict>,
+	): () => void;
+}
+
+function getApi(): PermissionSystemApi | null {
+	const service = (globalThis as Record<symbol, unknown>)[SERVICE_KEY];
+	if (!service || typeof service !== "object") return null;
+	const api = service as PermissionSystemApi;
+	return typeof api.registerAuthorizer === "function" ? api : null;
+}
+
+// ── Constants ──
+
+const AUTHORIZER_NAME = "yolo-session";
+const CUSTOM_TYPE = "yolo-session-state";
+const STATUS_KEY = "yolo-session-toggle";
+const EPHEMERAL_KEY = "__ephemeral__";
+
+// ── Session-scoped state ──
+// Keyed by session file path; survives /new and /resume within the same process.
+const _state = new Map<string, boolean>();
+
+// Latest authorizer disposer — re-registration on permissions:ready must
+// release the previous link first (registerAuthorizer throws on a duplicate).
+let _disposer: (() => void) | null = null;
+
+// ── Authorizer link ──
+// When session yolo is ON, every ask resolves to allow (auto-approved, like
+// yolo mode); when OFF we `defer`, handing the ask back to the normal
+// permission flow (prompt). The bounded-delegation envelope still caps our
+// allow on the path/external_directory surfaces to defer, so asks on those
+// surfaces always prompt.
+function registerAuthorizer(api: PermissionSystemApi): void {
+	_disposer?.();
+	const disposer = api.registerAuthorizer(
+		AUTHORIZER_NAME,
+		async (_details, _query, _log) => {
+			const enabled = isYoloEnabledForCurrentContext() ?? false;
+			return enabled ? { kind: "allow" } : { kind: "defer" };
+		},
+	);
+	_disposer = disposer;
+}
+
+// ── Toggle plumbing ──
+
+function sessionKey(ctx: {
+	sessionManager: { getSessionFile(): string | null };
+}): string {
+	return ctx.sessionManager.getSessionFile() ?? EPHEMERAL_KEY;
+}
+
+/** Whether the current session's yolo state is on. */
+function isYoloEnabledForCurrentContext(): boolean | undefined {
+	return _state.get(currentKey) ?? undefined;
+}
+
+let currentKey = EPHEMERAL_KEY;
+
+function fmt(enabled: boolean): string {
+	return enabled ? "🟢 YOLO ON" : "🔴 YOLO OFF";
+}
+
+function showStatus(
+	ctx: { ui: { setStatus: (key: string, text: string) => void } },
+	enabled: boolean,
+): void {
+	ctx.ui.setStatus(STATUS_KEY, fmt(enabled));
+}
+
+/**
+ * Read the latest persisted yolo state from custom session entries.
+ * Returns `undefined` when no state has been persisted for this session.
+ */
+function readPersistedState(
+	entries: ReadonlyArray<{
+		readonly type: string;
+		readonly customType?: string;
+		readonly data?: unknown;
+	}>,
+): boolean | undefined {
+	let state: boolean | undefined;
+	for (const e of entries) {
+		if (
+			e.type === "custom" &&
+			e.customType === CUSTOM_TYPE &&
+			e.data !== null &&
+			typeof e.data === "object"
+		) {
+			const d = e.data as Record<string, unknown>;
+			if (typeof d.enabled === "boolean") {
+				state = d.enabled;
+			}
+		}
+	}
+	return state;
+}
+
+/**
+ * Restore yolo state for the current session.
+ * Priority: in-memory map > persisted session entries > default (false).
+ */
+function restore(
+	pi: ExtensionAPI,
+	ctx: {
+		ui: { setStatus: (key: string, text: string) => void };
+		sessionManager: {
+			getSessionFile(): string | null;
+			getEntries(): readonly unknown[];
+		};
+	},
+): void {
+	const key = sessionKey(ctx);
+	currentKey = key;
+
+	// 1. In-memory map — survives /new and /resume within the process
+	if (_state.has(key)) {
+		showStatus(ctx, _state.get(key)!);
+		return;
+	}
+
+	// 2. Persisted custom entries in the session — survives process restart
+	const persisted = readPersistedState(
+		ctx.sessionManager.getEntries() as ReadonlyArray<{
+			readonly type: string;
+			readonly customType?: string;
+			readonly data?: unknown;
+		}>,
+	);
+	const enabled = persisted ?? false;
+
+	_state.set(key, enabled);
+	showStatus(ctx, enabled);
+}
+
+function toggle(
+	pi: ExtensionAPI,
+	ctx: {
+		ui: {
+			setStatus: (key: string, text: string) => void;
+			notify: (msg: string, level: "info" | "warning" | "error") => void;
+		};
+		sessionManager: { getSessionFile(): string | null };
+	},
+): void {
+	const key = sessionKey(ctx);
+	const current = _state.get(key) ?? false;
+	const next = !current;
+
+	// Persist in session entries (survives process restart)
+	pi.appendEntry(CUSTOM_TYPE, { enabled: next });
+
+	// Update in-memory map (survives /new and /resume within the process)
+	_state.set(key, next);
+
+	ctx.ui.notify(
+		`YOLO mode ${next ? "enabled" : "disabled"} for this session`,
+		"info",
+	);
+	showStatus(ctx, next);
+}
+
+// ── Extension entry point ──
+
+export default function (pi: ExtensionAPI): void {
+	// Register the authorizer once the permission system has published its
+	// service. `permissions:ready` is emitted on the pi.events broadcast bus
+	// (not pi.on) at session_start after publishing, and again after a
+	// permission-system reload, so registering there keeps the link alive
+	// across /reload (disposer released first to avoid a duplicate).
+	const register = (): void => {
+		const api = getApi();
+		if (!api) return;
+		registerAuthorizer(api);
+	};
+
+	pi.events.on("permissions:ready", register);
+
+	// Fallbacks: session_start fires after the publish too, and a module-level
+	// attempt covers the case where the service was already published before
+	// this extension loaded.
+	pi.on("session_start", async (_event, ctx) => {
+		register();
+		restore(pi, ctx);
+	});
+	register();
+
+	// Shortcut: Ctrl+Alt+Y
+	pi.registerShortcut(Key.ctrlAlt("y"), {
+		description: "Toggle YOLO mode for this session",
+		handler: async (ctx) => {
+			toggle(pi, ctx);
+		},
+	});
+
+	// Fallback command: /yolo
+	pi.registerCommand("yolo", {
+		description:
+			"Toggle YOLO mode for this session (auto-approve all permission asks)",
+		handler: async (_args, ctx) => {
+			toggle(pi, ctx);
+		},
+	});
+}
