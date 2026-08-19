@@ -1,6 +1,6 @@
 {
   "name": "pi-permission-yolo-toggle",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Session-scoped YOLO toggle for @gotgenes/pi-permission-system, implemented as an authorizer chain link (Ctrl+Alt+Y / /yolo). No package-source patch required.",
   "type": "module",
   "main": "./index.ts",
@@ -21,9 +21,5 @@
     "authorizer"
   ],
   "license": "MIT",
-  "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=0.79.0",
-    "@earendil-works/pi-tui": ">=0.79.0",
-    "@gotgenes/pi-permission-system": ">=26.0.0"
-  }
+  "dependencies": {}
 }
