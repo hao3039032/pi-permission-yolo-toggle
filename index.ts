@@ -3,8 +3,19 @@ import { Key } from "@earendil-works/pi-tui";
 
 // ── Permission-system runtime API (mirrored, read via the process-global slot) ──
 
-/** Same Symbol.for key the permission system publishes its service under. */
-const SERVICE_KEY = Symbol.for("@gotgenes/pi-permission-system:service");
+/**
+ * Same Symbol.for keys the permission system publishes its services under.
+ *
+ * v27+ publishes per-node services into a session-keyed map on globalThis
+ * (`@gotgenes/pi-permission-system:session-services`); the process-root slot
+ * (`@gotgenes/pi-permission-system:service`) was removed in v29 (migration
+ * 0796-remove-process-root-slot.md) but is kept as a fallback for older
+ * installs.
+ */
+const SESSION_SERVICES_KEY = Symbol.for(
+	"@gotgenes/pi-permission-system:session-services",
+);
+const ROOT_SERVICE_KEY = Symbol.for("@gotgenes/pi-permission-system:service");
 
 type Verdict =
 	| { kind: "allow" }
@@ -22,11 +33,17 @@ interface PermissionSystemApi {
 	): () => void;
 }
 
-function getApi(): PermissionSystemApi | null {
-	const service = (globalThis as Record<symbol, unknown>)[SERVICE_KEY];
-	if (!service || typeof service !== "object") return null;
-	const api = service as PermissionSystemApi;
-	return typeof api.registerAuthorizer === "function" ? api : null;
+function getApi(sessionId: string | null): PermissionSystemApi | null {
+	// v27+: session-keyed service map (ADR 0012) — resolve this node's service.
+	const store = globalThis as Record<symbol, unknown>;
+	const services = store[SESSION_SERVICES_KEY];
+	if (services instanceof Map && sessionId) {
+		const api = services.get(sessionId) as PermissionSystemApi | undefined;
+		if (typeof api?.registerAuthorizer === "function") return api;
+	}
+	// ≤v27 fallback: deprecated process-root slot.
+	const root = store[ROOT_SERVICE_KEY] as PermissionSystemApi | undefined;
+	return typeof root?.registerAuthorizer === "function" ? root : null;
 }
 
 // ── Constants ──
@@ -188,22 +205,26 @@ export default function (pi: ExtensionAPI): void {
 	// (not pi.on) at session_start after publishing, and again after a
 	// permission-system reload, so registering there keeps the link alive
 	// across /reload (disposer released first to avoid a duplicate).
-	const register = (): void => {
-		const api = getApi();
+	const register = (sessionId: string | null): void => {
+		const api = getApi(sessionId);
 		if (!api) return;
 		registerAuthorizer(api);
 	};
 
-	pi.events.on("permissions:ready", register);
+	// Ready may repeat (session_start + first before_agent_start), so
+	// registration must be idempotent — the disposer handles that (a duplicate
+	// registerAuthorizer call throws). The payload carries the node's session
+	// id, the key for the service locator.
+	pi.events.on("permissions:ready", (evt) => {
+		void register((evt as { sessionId?: string | null }).sessionId ?? null);
+	});
 
-	// Fallbacks: session_start fires after the publish too, and a module-level
-	// attempt covers the case where the service was already published before
-	// this extension loaded.
+	// session_start also carries the session id via the session manager; keep
+	// it as a redundant registration site (works regardless of load order).
 	pi.on("session_start", async (_event, ctx) => {
-		register();
+		register(ctx.sessionManager.getSessionId());
 		restore(pi, ctx);
 	});
-	register();
 
 	// Shortcut: Ctrl+Alt+Y
 	pi.registerShortcut(Key.ctrlAlt("y"), {

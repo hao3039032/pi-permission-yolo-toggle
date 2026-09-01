@@ -49,8 +49,10 @@ log show `decidedBy: { kind: "authorizer", name: "yolo-session", verdict: "allow
 ## How it works
 
 - Registers an authorizer named `yolo-session` on the `pi.events` `permissions:ready`
-  broadcast (not `pi.on` — that is the wrong bus), with `session_start` + module-level
-  fallbacks, so registration survives `/reload`.
+  broadcast (not `pi.on` — that is the wrong bus), with `session_start` fallbacks,
+  so registration survives `/reload`. The node's service is resolved from the
+  **session-keyed** locator (`@gotgenes/pi-permission-system:session-services`,
+  v27+), with a fallback to the legacy process-root slot for older installs.
 - The link returns `allow` when the current session's yolo state is on, else `defer`
   (reactivating the normal prompt chain).
 - Explicit `deny` still denies (matching real yolo-mode semantics).
