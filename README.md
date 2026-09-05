@@ -2,6 +2,7 @@
 
 Session-scoped YOLO toggle for [`@gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages) (version 26.x+), implemented purely as an **authorizer chain link** — no package-source patch required.
 
+- `pi --yolo` — start pi with YOLO mode already enabled
 - `Ctrl+Alt+Y` or `/yolo` — toggle YOLO mode for the current session only
 - YOLO **on**: every permission `ask` is auto-approved (decided by the `yolo-session` authorizer link)
 - YOLO **off**: the link `defer`s, handing asks back to the normal dialog flow
@@ -39,9 +40,25 @@ Restart pi (extensions are scanned at process start).
 
 | Action | Effect |
 |---|---|
+| `pi --yolo` | Start pi with YOLO enabled for the whole run |
 | `Ctrl+Alt+Y` | Toggle YOLO for the current session |
 | `/yolo` | Same as above |
 | Status bar | `🟢 YOLO ON` / `🔴 YOLO OFF` |
+
+### The `--yolo` flag
+
+The extension registers a CLI flag with pi (`pi.registerFlag`), so `pi --help`
+lists it under *Extension CLI Flags*:
+
+```
+pi --yolo "fix the failing tests"
+```
+
+Launching with `--yolo` force-enables YOLO for every session started in that
+process (the initial session, as well as `/new` and `/resume`), and it wins
+over any persisted per-session state. Toggling it off mid-session with
+`Ctrl+Alt+Y` or `/yolo` still works — it only re-enables on the next session
+start.
 
 When YOLO is **on**, `permission_request.approved` entries in the permission review
 log show `decidedBy: { kind: "authorizer", name: "yolo-session", verdict: "allow" }`.

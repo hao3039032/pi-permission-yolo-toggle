@@ -52,6 +52,7 @@ const AUTHORIZER_NAME = "yolo-session";
 const CUSTOM_TYPE = "yolo-session-state";
 const STATUS_KEY = "yolo-session-toggle";
 const EPHEMERAL_KEY = "__ephemeral__";
+const FLAG_NAME = "yolo";
 
 // ── Session-scoped state ──
 // Keyed by session file path; survives /new and /resume within the same process.
@@ -82,7 +83,7 @@ function registerAuthorizer(api: PermissionSystemApi): void {
 // ── Toggle plumbing ──
 
 function sessionKey(ctx: {
-	sessionManager: { getSessionFile(): string | null };
+	sessionManager: { getSessionFile(): string | null | undefined };
 }): string {
 	return ctx.sessionManager.getSessionFile() ?? EPHEMERAL_KEY;
 }
@@ -134,6 +135,31 @@ function readPersistedState(
 }
 
 /**
+ * Apply the `--yolo` CLI flag: when passed, force-enable yolo for every
+ * session started in this process (initial session, /new, /resume). Launching
+ * with the flag means "this whole pi run runs yolo", so it wins over any
+ * persisted per-session state that says otherwise.
+ */
+function applyFlag(
+	pi: ExtensionAPI,
+	ctx: {
+		ui: {
+			setStatus: (key: string, text: string) => void;
+			notify: (msg: string, level: "info" | "warning" | "error") => void;
+		};
+		sessionManager: { getSessionFile(): string | null | undefined };
+	},
+): void {
+	if (!pi.getFlag(FLAG_NAME)) return;
+	const key = sessionKey(ctx);
+	if (_state.get(key) === true) return; // already on — nothing to do
+	_state.set(key, true);
+	pi.appendEntry(CUSTOM_TYPE, { enabled: true });
+	ctx.ui.notify("YOLO mode enabled via --yolo flag", "info");
+	showStatus(ctx, true);
+}
+
+/**
  * Restore yolo state for the current session.
  * Priority: in-memory map > persisted session entries > default (false).
  */
@@ -142,7 +168,7 @@ function restore(
 	ctx: {
 		ui: { setStatus: (key: string, text: string) => void };
 		sessionManager: {
-			getSessionFile(): string | null;
+			getSessionFile(): string | null | undefined;
 			getEntries(): readonly unknown[];
 		};
 	},
@@ -177,7 +203,7 @@ function toggle(
 			setStatus: (key: string, text: string) => void;
 			notify: (msg: string, level: "info" | "warning" | "error") => void;
 		};
-		sessionManager: { getSessionFile(): string | null };
+		sessionManager: { getSessionFile(): string | null | undefined };
 	},
 ): void {
 	const key = sessionKey(ctx);
@@ -200,6 +226,14 @@ function toggle(
 // ── Extension entry point ──
 
 export default function (pi: ExtensionAPI): void {
+	// CLI flag: `pi --yolo` starts the session with yolo enabled.
+	pi.registerFlag(FLAG_NAME, {
+		description:
+			"Start with YOLO mode enabled (auto-approve all permission asks)",
+		type: "boolean",
+		default: false,
+	});
+
 	// Register the authorizer once the permission system has published its
 	// service. `permissions:ready` is emitted on the pi.events broadcast bus
 	// (not pi.on) at session_start after publishing, and again after a
@@ -224,6 +258,7 @@ export default function (pi: ExtensionAPI): void {
 	pi.on("session_start", async (_event, ctx) => {
 		register(ctx.sessionManager.getSessionId());
 		restore(pi, ctx);
+		applyFlag(pi, ctx);
 	});
 
 	// Shortcut: Ctrl+Alt+Y

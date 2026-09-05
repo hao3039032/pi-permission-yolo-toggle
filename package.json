@@ -1,6 +1,6 @@
 {
   "name": "pi-permission-yolo-toggle",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Session-scoped YOLO toggle for @gotgenes/pi-permission-system, implemented as an authorizer chain link (Ctrl+Alt+Y / /yolo). No package-source patch required.",
   "type": "module",
   "pi": {
