@@ -1,5 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Key } from "@earendil-works/pi-tui";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 // ── Permission-system runtime API (mirrored, read via the process-global slot) ──
 
@@ -54,6 +57,81 @@ const STATUS_KEY = "yolo-session-toggle";
 const EPHEMERAL_KEY = "__ephemeral__";
 const FLAG_NAME = "yolo";
 
+// ── Config ──
+// `<agent dir>/extensions/pi-permission-yolo-toggle/config.json`, where the
+// agent dir is PI_CODING_AGENT_DIR or ~/.pi/agent. A missing file uses the
+// defaults below. A file that cannot be used (invalid JSON, not an object, or
+// a value of the wrong type) falls back to every default and the problem is
+// reported once on session_start.
+
+interface ToggleConfig {
+	defaultEnabled: boolean;
+	statusOn: string;
+	statusOff: string;
+}
+
+const DEFAULT_CONFIG: ToggleConfig = {
+	defaultEnabled: true,
+	statusOn: "yolo",
+	statusOff: "",
+};
+
+const FALLBACK = { config: DEFAULT_CONFIG, problem: null };
+
+let config: ToggleConfig = DEFAULT_CONFIG;
+let configProblem: string | null = null;
+
+function configPath(): string {
+	const agentDir =
+		process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
+	return join(
+		agentDir,
+		"extensions",
+		"pi-permission-yolo-toggle",
+		"config.json",
+	);
+}
+
+function loadConfig(): { config: ToggleConfig; problem: string | null } {
+	const path = configPath();
+	let raw: string;
+	try {
+		raw = readFileSync(path, "utf8");
+	} catch {
+		return FALLBACK;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch (err) {
+		const reason = err instanceof Error ? err.message : String(err);
+		return {
+			config: DEFAULT_CONFIG,
+			problem: `${path} is not valid JSON (${reason}), using defaults`,
+		};
+	}
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+		return { config: DEFAULT_CONFIG, problem: `${path} must be a JSON object, using defaults` };
+	}
+	const { defaultEnabled, statusOn, statusOff } = parsed as Record<string, unknown>;
+	const optional = (value: unknown, type: "boolean" | "string"): boolean =>
+		value === undefined || typeof value === type;
+	if (!optional(defaultEnabled, "boolean") || !optional(statusOn, "string") || !optional(statusOff, "string")) {
+		return {
+			config: DEFAULT_CONFIG,
+			problem: `${path}: defaultEnabled must be a boolean and statusOn/statusOff must be strings, using defaults`,
+		};
+	}
+	return {
+		config: {
+			defaultEnabled: (defaultEnabled as boolean | undefined) ?? DEFAULT_CONFIG.defaultEnabled,
+			statusOn: (statusOn as string | undefined) ?? DEFAULT_CONFIG.statusOn,
+			statusOff: (statusOff as string | undefined) ?? DEFAULT_CONFIG.statusOff,
+		},
+		problem: null,
+	};
+}
+
 // ── Session-scoped state ──
 // Keyed by session file path; survives /new and /resume within the same process.
 const _state = new Map<string, boolean>();
@@ -95,15 +173,13 @@ function isYoloEnabledForCurrentContext(): boolean | undefined {
 
 let currentKey = EPHEMERAL_KEY;
 
-function fmt(enabled: boolean): string {
-	return enabled ? "🟢 YOLO ON" : "🔴 YOLO OFF";
-}
-
+// An empty status string clears the status instead of showing it.
 function showStatus(
-	ctx: { ui: { setStatus: (key: string, text: string) => void } },
+	ctx: { ui: { setStatus: (key: string, text: string | undefined) => void } },
 	enabled: boolean,
 ): void {
-	ctx.ui.setStatus(STATUS_KEY, fmt(enabled));
+	const text = enabled ? config.statusOn : config.statusOff;
+	ctx.ui.setStatus(STATUS_KEY, text === "" ? undefined : text);
 }
 
 /**
@@ -144,7 +220,7 @@ function applyFlag(
 	pi: ExtensionAPI,
 	ctx: {
 		ui: {
-			setStatus: (key: string, text: string) => void;
+			setStatus: (key: string, text: string | undefined) => void;
 			notify: (msg: string, level: "info" | "warning" | "error") => void;
 		};
 		sessionManager: { getSessionFile(): string | null | undefined };
@@ -161,12 +237,12 @@ function applyFlag(
 
 /**
  * Restore yolo state for the current session.
- * Priority: in-memory map > persisted session entries > default (false).
+ * Priority: in-memory map > persisted session entries > config `defaultEnabled`.
  */
 function restore(
 	pi: ExtensionAPI,
 	ctx: {
-		ui: { setStatus: (key: string, text: string) => void };
+		ui: { setStatus: (key: string, text: string | undefined) => void };
 		sessionManager: {
 			getSessionFile(): string | null | undefined;
 			getEntries(): readonly unknown[];
@@ -190,7 +266,7 @@ function restore(
 			readonly data?: unknown;
 		}>,
 	);
-	const enabled = persisted ?? false;
+	const enabled = persisted ?? config.defaultEnabled;
 
 	_state.set(key, enabled);
 	showStatus(ctx, enabled);
@@ -200,7 +276,7 @@ function toggle(
 	pi: ExtensionAPI,
 	ctx: {
 		ui: {
-			setStatus: (key: string, text: string) => void;
+			setStatus: (key: string, text: string | undefined) => void;
 			notify: (msg: string, level: "info" | "warning" | "error") => void;
 		};
 		sessionManager: { getSessionFile(): string | null | undefined };
@@ -226,6 +302,10 @@ function toggle(
 // ── Extension entry point ──
 
 export default function (pi: ExtensionAPI): void {
+	const loaded = loadConfig();
+	config = loaded.config;
+	configProblem = loaded.problem;
+
 	// CLI flag: `pi --yolo` starts the session with yolo enabled.
 	pi.registerFlag(FLAG_NAME, {
 		description:
@@ -259,6 +339,10 @@ export default function (pi: ExtensionAPI): void {
 		register(ctx.sessionManager.getSessionId());
 		restore(pi, ctx);
 		applyFlag(pi, ctx);
+		if (configProblem) {
+			ctx.ui.notify(configProblem, "warning");
+			configProblem = null;
+		}
 	});
 
 	// Shortcut: Ctrl+Alt+Y

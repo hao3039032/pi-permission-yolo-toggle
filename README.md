@@ -1,7 +1,10 @@
 # pi-permission-yolo-toggle
 
+Fork of [`pikujs/pi-permission-yolo-toggle`](https://github.com/pikujs/pi-permission-yolo-toggle). This fork starts new sessions with YOLO on by default, shows a short lowercase status, and reads both from an optional config file (see Configuration).
+
 Session-scoped YOLO toggle for [`@gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages) (version 26.x+), implemented purely as an **authorizer chain link** — no package-source patch required.
 
+- New sessions start with YOLO on (configurable, see Configuration)
 - `pi --yolo` — start pi with YOLO mode already enabled
 - `Ctrl+Alt+Y` or `/yolo` — toggle YOLO mode for the current session only
 - YOLO **on**: every permission `ask` is auto-approved (decided by the `yolo-session` authorizer link)
@@ -20,7 +23,7 @@ seam that can emulate session-scoped yolo without touching the package.
 In pi's `settings.json` package list (or `pi install`):
 
 ```
-git:gitlab.pikujs.com/pikujs/pi-permission-yolo-toggle
+git:github.com/hao3039032/pi-permission-yolo-toggle
 ```
 
 Then **activate the link** in `~/.pi/agent/extensions/pi-permission-system/config.json`:
@@ -36,6 +39,22 @@ Restart pi (extensions are scanned at process start).
 > **Note:** if you previously ran this as `~/.pi/agent/extensions/yolo-session-toggle/`,
 > remove that local copy to avoid loading a duplicate extension.
 
+## Configuration
+
+Optional file at `~/.pi/agent/extensions/pi-permission-yolo-toggle/config.json` (respects `PI_CODING_AGENT_DIR`). A missing file uses the defaults shown here.
+
+```jsonc
+{
+  "defaultEnabled": true, // state of a session that has never set one
+  "statusOn": "yolo", // status bar text while on, "" hides it
+  "statusOff": "" // status bar text while off, "" hides it
+}
+```
+
+A session where you toggled the switch keeps that state across restarts. `defaultEnabled` only applies to sessions with no saved state, and `--yolo` still overrides both.
+
+A file that cannot be used (not JSON, not an object, or a value of the wrong type) is ignored as a whole and reported once in the session.
+
 ## Usage
 
 | Action | Effect |
@@ -43,7 +62,7 @@ Restart pi (extensions are scanned at process start).
 | `pi --yolo` | Start pi with YOLO enabled for the whole run |
 | `Ctrl+Alt+Y` | Toggle YOLO for the current session |
 | `/yolo` | Same as above |
-| Status bar | `🟢 YOLO ON` / `🔴 YOLO OFF` |
+| Status bar | `yolo` while on, nothing while off (see Configuration) |
 
 ### The `--yolo` flag
 
@@ -83,6 +102,14 @@ log show `decidedBy: { kind: "authorizer", name: "yolo-session", verdict: "allow
 - Redirect writes (`>`, `>>`) are `ask`s too, so they are auto-approved under YOLO on.
   Treating redirect destinations as writes requires a patch to the permission system's
   intent/extraction layer (see `~/.pi/handoff-redirect-write-patch.md`).
+
+## Development
+
+Run the tests with `npm test` (Node 24 or newer strips types natively). The extension imports `@earendil-works/pi-tui`, which only exists inside pi's release, so link that checkout's `node_modules` into this one first:
+
+```
+ln -s ~/.pi/agent/install/releases/<version>/node_modules node_modules
+```
 
 ## License
 
